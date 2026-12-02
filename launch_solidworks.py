@@ -18,29 +18,7 @@ import win32file
 from solidworks_mcp.automation import SolidWorksAutomation
 from solidworks_mcp.utils import find_solidworks
 from solidworks_mcp.desktop_process import start_desktop_process
-
-
-def running_pids():
-    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
-    query = kernel.QueryFullProcessImageNameW
-    query.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
-                      ctypes.POINTER(wintypes.DWORD)]
-    query.restype = wintypes.BOOL
-    found = []
-    for pid in win32process.EnumProcesses():
-        try:
-            handle = win32api.OpenProcess(0x1000, False, pid)
-            try:
-                buffer = ctypes.create_unicode_buffer(32768)
-                length = wintypes.DWORD(len(buffer))
-                if query(int(handle), 0, buffer, ctypes.byref(length)):
-                    if Path(buffer.value).name.casefold() == 'sldworks.exe':
-                        found.append(pid)
-            finally:
-                handle.Close()
-        except win32api.error:
-            continue
-    return found
+from solidworks_mcp.instances import running_pids, list_instances
 
 
 @contextmanager
@@ -230,6 +208,7 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--pid', type=int, help='Verify an existing instance without launching')
     mode.add_argument('--launch', action='store_true', help='Explicitly request one new instance')
+    mode.add_argument('--list', action='store_true', help='List SolidWorks processes and which can be pinned; read-only')
     parser.add_argument('--exe', help='Installed SLDWORKS.exe path (optional)')
     parser.add_argument('--output', type=Path, help='Write the verified connection manifest')
     parser.add_argument('--session-file', type=Path, help='Absolute state file owned by this chat; prevents duplicate startup')
@@ -242,6 +221,9 @@ def main():
     parser.add_argument('--journal-dir', type=Path, help='Experimental unique journal folder; changes and restores the per-user registry value')
     parser.add_argument('--journal-evidence', type=Path, help='Required absolute backup/evidence path for --journal-dir')
     args = parser.parse_args()
+    if args.list:
+        print(json.dumps(list_instances(args.session_file), indent=2), flush=True)
+        return
     if bool(args.journal_dir) != bool(args.journal_evidence) or (args.journal_dir and not args.launch):
         parser.error('Journal experiment requires --launch, --journal-dir and --journal-evidence together')
     session_file = args.session_file or (args.output.with_suffix('.session.json') if args.output else None)
