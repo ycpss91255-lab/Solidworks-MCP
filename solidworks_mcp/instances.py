@@ -16,6 +16,8 @@ import pythoncom
 import win32api
 import win32process
 
+from .utils.com_access import member
+
 ROT_PREFIX = "SolidWorks_PID_"
 
 
@@ -122,31 +124,18 @@ class StopRefused(RuntimeError):
     """The instance was left running; the message says why."""
 
 
-def _member(obj, name):
-    """Value of a no-argument getter.
-
-    On a late-bound SolidWorks connection these are properties, and calling the
-    value raises a COM error; a plain bound method (a test double) is called.
-    A COM object is callable too, so it is recognised by ``_oleobj_`` and kept.
-    """
-    value = getattr(obj, name)
-    if callable(value) and not hasattr(value, '_oleobj_'):
-        value = value()
-    return value
-
-
 def unsaved_titles(app) -> List[str]:
     """Titles of open documents with unsaved changes."""
     titles = []
-    doc = _member(app, 'GetFirstDocument')
+    doc = member(app, 'GetFirstDocument')
     while doc:
         try:
-            if _member(doc, 'GetSaveFlag'):
-                titles.append(str(_member(doc, 'GetTitle')))
+            if member(doc, 'GetSaveFlag'):
+                titles.append(str(member(doc, 'GetTitle')))
         except Exception:
             # A document that cannot be inspected is treated as unsaved.
             titles.append('<unreadable document>')
-        doc = _member(doc, 'GetNext')
+        doc = member(doc, 'GetNext')
     return titles
 
 
