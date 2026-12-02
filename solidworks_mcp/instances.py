@@ -116,3 +116,119 @@ def list_instances(session_file: Optional[Path] = None,
             'this_chat': mine is not None and pid == mine,
         })
     return entries
+
+
+class StopRefused(RuntimeError):
+    """The instance was left running; the message says why."""
+
+
+def _member(obj, name):
+    """Value of a no-argument getter.
+
+    On a late-bound SolidWorks connection these are properties, and calling the
+    value raises a COM error; a plain bound method (a test double) is called.
+    A COM object is callable too, so it is recognised by ``_oleobj_`` and kept.
+    """
+    value = getattr(obj, name)
+    if callable(value) and not hasattr(value, '_oleobj_'):
+        value = value()
+    return value
+
+
+def unsaved_titles(app) -> List[str]:
+    """Titles of open documents with unsaved changes."""
+    titles = []
+    doc = _member(app, 'GetFirstDocument')
+    while doc:
+        try:
+            if _member(doc, 'GetSaveFlag'):
+                titles.append(str(_member(doc, 'GetTitle')))
+        except Exception:
+            # A document that cannot be inspected is treated as unsaved.
+            titles.append('<unreadable document>')
+        doc = _member(doc, 'GetNext')
+    return titles
+
+
+def terminate_process(pid: int) -> None:
+    import win32con
+    handle = win32api.OpenProcess(win32con.PROCESS_TERMINATE, False, pid)
+    try:
+        win32api.TerminateProcess(handle, 1)
+    finally:
+        handle.Close()
+
+
+def _alive_as(pid: int, identity_of: Callable[[int], Optional[str]], started: str) -> bool:
+    """True while ``pid`` is still the process created at ``started``."""
+    try:
+        return identity_of(pid) == started
+    except RuntimeError:
+        return False  # the PID now belongs to another application
+
+
+def stop_instance(pid: int, session_file: Optional[Path], force: bool = False,
+                  timeout: float = 120.0, poll: float = 1.0, *,
+                  connect: Callable[[int], object],
+                  identity: Optional[Callable[[int], Optional[str]]] = None,
+                  terminate: Callable[[int], None] = terminate_process,
+                  sleep: Callable[[float], None] = None,
+                  clock: Callable[[], float] = None) -> dict:
+    """Close this chat's SolidWorks, refusing while a document has unsaved changes.
+
+    Only the PID recorded in ``session_file`` may be stopped. ``force`` discards
+    unsaved changes and, if the instance does not exit in ``timeout`` seconds (or
+    cannot be inspected), terminates it after re-checking its creation time.
+    """
+    import time
+    sleep = sleep or time.sleep
+    clock = clock or time.monotonic
+    if identity is None:
+        from .automation.managed_session import process_identity as identity
+    recorded = session_pid(session_file)
+    if recorded is None:
+        raise StopRefused('A readable --session-file belonging to this chat is required')
+    if recorded != pid:
+        raise StopRefused(f'PID {pid} is not this chat\'s instance (session file records PID {recorded}); '
+                          'another chat\'s SolidWorks is never closed')
+    started = identity(pid)
+    if started is None:
+        return {'pid': pid, 'stopped': True, 'method': 'already_exited', 'discarded': []}
+
+    discarded: List[str] = []
+    app = None
+    try:
+        app = connect(pid)
+        discarded = unsaved_titles(app)
+    except Exception as exc:
+        if not force:
+            raise StopRefused(f'PID {pid} could not be inspected for unsaved documents ({exc}); '
+                              'nothing was closed. Use --force to terminate it anyway')
+    if discarded and not force:
+        raise StopRefused(f'PID {pid} has unsaved changes in: {", ".join(discarded)}; '
+                          'save them or use --force to discard them')
+
+    exit_error = None
+    if app is not None:
+        try:
+            app.ExitApp()
+        except Exception as exc:  # the call may fail as the process goes away
+            exit_error = str(exc)
+        deadline = clock() + timeout
+        while _alive_as(pid, identity, started):
+            if clock() >= deadline:
+                break
+            sleep(poll)
+        else:
+            result = {'pid': pid, 'stopped': True, 'method': 'exit', 'discarded': discarded}
+            if exit_error:
+                result['exit_call_error'] = exit_error
+            return result
+
+    if not _alive_as(pid, identity, started):
+        return {'pid': pid, 'stopped': True, 'method': 'exit', 'discarded': discarded}
+    if not force:
+        raise StopRefused(f'PID {pid} did not exit within {timeout:g} s; it was left running. '
+                          'Use --force to terminate it')
+    terminate(pid)
+    return {'pid': pid, 'stopped': True, 'method': 'terminated', 'discarded': discarded}
