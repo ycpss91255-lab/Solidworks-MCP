@@ -122,22 +122,31 @@ class StopRefused(RuntimeError):
     """The instance was left running; the message says why."""
 
 
+def _member(obj, name):
+    """Value of a no-argument getter.
+
+    On a late-bound SolidWorks connection these are properties, and calling the
+    value raises a COM error; a plain bound method (a test double) is called.
+    A COM object is callable too, so it is recognised by ``_oleobj_`` and kept.
+    """
+    value = getattr(obj, name)
+    if callable(value) and not hasattr(value, '_oleobj_'):
+        value = value()
+    return value
+
+
 def unsaved_titles(app) -> List[str]:
     """Titles of open documents with unsaved changes."""
     titles = []
-    doc = app.GetFirstDocument()
+    doc = _member(app, 'GetFirstDocument')
     while doc:
         try:
-            flag = doc.GetSaveFlag
-            if callable(flag):
-                flag = flag()
-            if flag:
-                title = doc.GetTitle
-                titles.append(str(title() if callable(title) else title))
+            if _member(doc, 'GetSaveFlag'):
+                titles.append(str(_member(doc, 'GetTitle')))
         except Exception:
             # A document that cannot be inspected is treated as unsaved.
             titles.append('<unreadable document>')
-        doc = doc.GetNext()
+        doc = _member(doc, 'GetNext')
     return titles
 
 
