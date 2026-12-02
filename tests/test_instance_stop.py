@@ -181,6 +181,63 @@ class StopInstanceTests(unittest.TestCase):
         self.assertEqual(self.world.terminated, [])
 
 
+class ComDoc:
+    """Like a late-bound COM document: getters are properties, calling the object fails."""
+    _oleobj_ = object()
+
+    def __init__(self, title, dirty, nxt=None):
+        self._title, self._dirty, self._next = title, dirty, nxt
+
+    GetTitle = property(lambda self: self._title)
+    GetSaveFlag = property(lambda self: self._dirty)
+    GetNext = property(lambda self: self._next)
+
+    def __call__(self, *args):
+        raise RuntimeError("member not found")
+
+
+class ComApp:
+    _oleobj_ = object()
+
+    def __init__(self, world, specs):
+        self.world, self.exit_calls = world, 0
+        head = None
+        for title, dirty in reversed(specs):
+            head = ComDoc(title, dirty, head)
+        self._first = head
+
+    GetFirstDocument = property(lambda self: self._first)
+
+    def ExitApp(self):
+        self.exit_calls += 1
+        self.world.exit_in = 0
+
+
+class ComConnectionTests(unittest.TestCase):
+    """Regression: on a real connection GetFirstDocument/GetSaveFlag/GetNext are properties."""
+
+    def test_unsaved_titles_reads_properties_not_calls(self):
+        app = ComApp(World(), [("A", False), ("B", True), ("C", True)])
+        self.assertEqual(unsaved_titles(app), ["B", "C"])
+
+    def test_no_open_documents_is_not_an_error(self):
+        self.assertEqual(unsaved_titles(ComApp(World(), [])), [])
+
+    def test_stop_refuses_a_dirty_document_on_a_property_style_connection(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        session = Path(temp.name) / "session.json"
+        session.write_text(json.dumps({"pid": 100}), encoding="utf-8")
+        world = World()
+        app = ComApp(world, [("Part1", True)])
+        with self.assertRaises(StopRefused) as caught:
+            stop_instance(100, session, False, 5.0, 1.0, connect=lambda p: app,
+                          identity=world.identity, terminate=world.terminate,
+                          sleep=world.sleep, clock=world.clock)
+        self.assertIn("unsaved changes in: Part1", str(caught.exception))
+        self.assertEqual(app.exit_calls, 0)
+
+
 class UnsavedTitlesTests(unittest.TestCase):
     def test_only_dirty_documents_are_named(self):
         app = FakeApp(World(), docs(("A", False), ("B", True), ("C", True)))
