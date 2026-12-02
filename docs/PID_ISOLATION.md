@@ -56,8 +56,9 @@ directory, inherits the user's environment, starts hidden, then displays the
 new instance after PID-bound COM attachment. It refuses to add an instance
 using a required chat-owned session file for duplicate prevention. There is no
 machine-wide instance cap. On initialization failure it reports the
-new PID and never retries by starting another instance. It does not close
-any instance or change journal/AutoRecover settings. Apply the verified PID
+new PID and never retries by starting another instance. It closes an
+instance only through `--stop` (below) and never changes journal/AutoRecover
+settings. Apply the verified PID
 and log settings from the manifest to that checkout's MCP configuration,
 then restart that MCP connection. Other running connections retain their
 startup environment until restarted.
@@ -71,6 +72,23 @@ is true for the PID recorded in the given session file:
 ```powershell
 python launch_solidworks.py --list --session-file C:/work/this-chat-session.json
 ```
+
+To close the instance this chat started, use `--stop`. It only accepts the PID
+recorded in the given session file (another chat's SolidWorks is never closed),
+connects through the same guarded connection as the rest of the launcher, and
+refuses while any open document has unsaved changes, naming them. Closing by
+hand or by killing the process discards those changes silently, and `ExitApp()`
+with a dirty document can leave a blank instance behind (#5). It exits non-zero
+with a message on every refusal:
+
+```powershell
+python launch_solidworks.py --stop 12345 --session-file C:/work/this-chat-session.json
+```
+
+`--force` discards unsaved changes and, if the instance does not exit within
+120 s or cannot be inspected (for example a native-fault marker blocks the
+connection), terminates it after re-checking that the PID is still the same
+process.
 
 ## Opt-in managed automatic startup
 
