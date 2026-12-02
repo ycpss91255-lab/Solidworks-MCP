@@ -62,6 +62,16 @@ and log settings from the manifest to that checkout's MCP configuration,
 then restart that MCP connection. Other running connections retain their
 startup environment until restarted.
 
+To see which SolidWorks processes exist and which one can be pinned, run the
+read-only listing. `pinnable` means the process is registered in the Running
+Object Table of your own Windows session (a process started in another session,
+for example over SSH or by a service, cannot be bound from here); `this_chat`
+is true for the PID recorded in the given session file:
+
+```powershell
+python launch_solidworks.py --list --session-file C:/work/this-chat-session.json
+```
+
 ## Opt-in managed automatic startup
 
 To let MCP start SolidWorks when its target has exited, set both variables in
