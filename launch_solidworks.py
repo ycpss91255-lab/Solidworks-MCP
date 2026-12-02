@@ -5,6 +5,7 @@ from ctypes import wintypes
 import json
 import logging
 import os
+import sys
 from pathlib import Path
 import time
 from contextlib import contextmanager
@@ -18,7 +19,7 @@ import win32file
 from solidworks_mcp.automation import SolidWorksAutomation
 from solidworks_mcp.utils import find_solidworks
 from solidworks_mcp.desktop_process import start_desktop_process
-from solidworks_mcp.instances import running_pids, list_instances
+from solidworks_mcp.instances import running_pids, list_instances, stop_instance, StopRefused
 
 
 @contextmanager
@@ -203,12 +204,26 @@ def check_journal_available():
     return notices
 
 
+def _connect_app(pid):
+    """Attach to exactly this PID through the guarded connection; never launch."""
+    os.environ['SOLIDWORKS_TARGET_PID'] = str(pid)
+    automation = SolidWorksAutomation()
+    automation._auto_launch = False
+    automation._recovery_startup_enabled = False
+    result = automation.connect()
+    if not result['success']:
+        raise RuntimeError(result['message'])
+    return automation.app
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--pid', type=int, help='Verify an existing instance without launching')
     mode.add_argument('--launch', action='store_true', help='Explicitly request one new instance')
     mode.add_argument('--list', action='store_true', help='List SolidWorks processes and which can be pinned; read-only')
+    mode.add_argument('--stop', type=int, metavar='PID', help="Close this chat's own instance; refuses while a document has unsaved changes")
+    parser.add_argument('--force', action='store_true', help='With --stop: discard unsaved changes and terminate if it will not exit')
     parser.add_argument('--exe', help='Installed SLDWORKS.exe path (optional)')
     parser.add_argument('--output', type=Path, help='Write the verified connection manifest')
     parser.add_argument('--session-file', type=Path, help='Absolute state file owned by this chat; prevents duplicate startup')
@@ -221,8 +236,18 @@ def main():
     parser.add_argument('--journal-dir', type=Path, help='Experimental unique journal folder; changes and restores the per-user registry value')
     parser.add_argument('--journal-evidence', type=Path, help='Required absolute backup/evidence path for --journal-dir')
     args = parser.parse_args()
+    if args.force and not args.stop:
+        parser.error('--force is only used with --stop')
     if args.list:
         print(json.dumps(list_instances(args.session_file), indent=2), flush=True)
+        return
+    if args.stop:
+        try:
+            result = stop_instance(args.stop, args.session_file, args.force, connect=_connect_app)
+        except StopRefused as exc:
+            print(f'Refused: {exc}', file=sys.stderr, flush=True)
+            raise SystemExit(1)
+        print(json.dumps(result, indent=2), flush=True)
         return
     if bool(args.journal_dir) != bool(args.journal_evidence) or (args.journal_dir and not args.launch):
         parser.error('Journal experiment requires --launch, --journal-dir and --journal-evidence together')
